@@ -7,6 +7,7 @@ export default function Dashboard() {
   const [products, setProducts] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState('');
+  const [selectedTier, setSelectedTier] = useState('safe');
   const [launching, setLaunching] = useState(false);
 
   useEffect(() => { fetchAll(); }, []);
@@ -41,7 +42,7 @@ export default function Dashboard() {
     if (!selectedProduct) return alert('Select a product first');
     setLaunching(true);
     try {
-      const r = await api.post('/api/outreach/start', { product_id: selectedProduct });
+      const r = await api.post('/api/outreach/start', { product_id: selectedProduct, tier: selectedTier });
       alert(`Outreach started! ${r.data.total_leads} leads queued.`);
       fetchAll();
     } catch (e) {
@@ -92,6 +93,12 @@ export default function Dashboard() {
             style={{ border: '0.5px solid #ddd', borderRadius: 8, padding: '7px 12px', fontSize: 13 }}>
             <option value="">Select product...</option>
             {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          <select value={selectedTier} onChange={e => setSelectedTier(e.target.value)}
+            style={{ border: '0.5px solid #ddd', borderRadius: 8, padding: '7px 12px', fontSize: 13 }}>
+            <option value="safe">🐢 Safe — 50/day, 5 min gap</option>
+            <option value="moderate">🚶 Moderate — 100/day, 3 min gap</option>
+            <option value="established">🏃 Established — 200/day, 1 min gap</option>
           </select>
           <button onClick={startOutreach} disabled={launching}
             style={{
