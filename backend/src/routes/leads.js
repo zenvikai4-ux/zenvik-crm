@@ -6,7 +6,7 @@ const supabase = require('../lib/supabase');
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
 
-// GET /api/leads — list with filters
+// GET /api/leads
 router.get('/', async (req, res) => {
   try {
     const { search, product_id, city, stage, limit = 100, offset = 0 } = req.query;
@@ -21,15 +21,15 @@ router.get('/', async (req, res) => {
     if (city) query = query.ilike('city', `%${city}%`);
     if (stage) query = query.eq('stage', stage);
 
-    const { data, error, count } = await query;
+    const { data, error } = await query;
     if (error) throw error;
-    res.json({ data, count });
+    res.json({ data });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
-// GET /api/leads/stats/pipeline — counts per stage
+// GET /api/leads/stats/pipeline
 router.get('/stats/pipeline', async (req, res) => {
   const { data, error } = await supabase.from('crm_leads').select('stage');
   if (error) return res.status(500).json({ error: error.message });
@@ -69,7 +69,7 @@ router.delete('/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-// POST /api/leads/import — upload Excel file
+// POST /api/leads/import
 router.post('/import', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
@@ -77,59 +77,54 @@ router.post('/import', upload.single('file'), async (req, res) => {
     const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
     const ws = wb.Sheets[wb.SheetNames[0]];
     const rows = XLSX.utils.sheet_to_json(ws);
-
     if (!rows.length) return res.status(400).json({ error: 'Empty sheet' });
 
-    // Fetch all products to build name -> id map
+    // Fetch products for name->id mapping
     const { data: products } = await supabase.from('crm_products').select('id, name');
     const productMap = {};
-    (products || []).forEach(p => {
-      productMap[p.name.toLowerCase().trim()] = p.id;
-    });
+    (products || []).forEach(p => { productMap[p.name.toLowerCase().trim()] = p.id; });
+
+    const stageMap = {
+      'new': 'New', 'reached out': 'Reached out', 'interested': 'Interested',
+      'demo sent': 'Demo sent', 'liked': 'Liked', 'owner handling': 'Owner handling',
+    };
+
+    // Fetch existing phones to skip duplicates
+    const { data: existing } = await supabase.from('crm_leads').select('phone');
+    const existingPhones = new Set((existing || []).map(r => r.phone).filter(Boolean));
 
     const mapped = rows.map(r => {
-      // Resolve product by name from column
       const productName = String(r['Product'] || r['product'] || '').toLowerCase().trim();
-      const resolvedProductId = productMap[productName] || req.body.product_id || null;
-
-      // Clean score
       const rawScore = r['Score'] || r['score'];
       const score = rawScore && !isNaN(Number(rawScore))
-        ? Math.min(100, Math.max(0, Math.round(Number(rawScore))))
-        : 50;
-
-      // Clean stage
-      const stageMap = {
-        'new': 'New', 'reached out': 'Reached out', 'interested': 'Interested',
-        'demo sent': 'Demo sent', 'liked': 'Liked', 'owner handling': 'Owner handling',
-      };
-      const rawStage = String(r['Stage'] || r['stage'] || 'New').toLowerCase().trim();
-      const stage = stageMap[rawStage] || 'New';
-
-      // Clean phone
-      const rawPhone = String(r['Phone'] || r['Mobile'] || r['phone'] || r['mobile'] || '');
-      const phone = rawPhone.replace(/\D/g, '').slice(-10);
+        ? Math.min(100, Math.max(0, Math.round(Number(rawScore)))) : 50;
+      const rawStage = String(r['Stage'] || r['stage'] || 'new').toLowerCase().trim();
+      const rawPhone = String(r['Phone'] || r['Mobile'] || r['phone'] || '').replace(/\D/g, '');
+      const phone = rawPhone.length >= 10 ? rawPhone.slice(-10) : null;
 
       return {
-        business_name: String(r['Business Name'] || r['Name'] || r['business_name'] || r['name'] || '').trim(),
-        owner_name: String(r['Owner'] || r['Contact'] || r['owner_name'] || '').trim(),
-        phone: phone || null,
+        business_name: String(r['Business Name'] || r['Name'] || '').trim(),
+        owner_name: String(r['Owner'] || r['Contact'] || '').trim(),
+        phone,
         city: String(r['City'] || r['city'] || '').trim(),
         state: String(r['State'] || r['state'] || '').trim(),
-        product_id: resolvedProductId,
-        stage,
+        product_id: productMap[productName] || req.body.product_id || null,
+        stage: stageMap[rawStage] || 'New',
         score,
         source: 'excel_import',
       };
-    }).filter(r => r.business_name);
+    })
+    .filter(r => r.business_name)
+    // Skip leads whose phone already exists in DB
+    .filter(r => !r.phone || !existingPhones.has(r.phone));
 
-    // Insert in batches of 500
+    // Insert in batches of 200
     let totalImported = 0;
-    for (let i = 0; i < mapped.length; i += 500) {
-      const batch = mapped.slice(i, i + 500);
+    for (let i = 0; i < mapped.length; i += 200) {
+      const batch = mapped.slice(i, i + 200);
       const { data, error } = await supabase
         .from('crm_leads')
-        .upsert(batch, { onConflict: 'phone', ignoreDuplicates: false })
+        .insert(batch)
         .select();
       if (error) throw error;
       totalImported += data.length;
